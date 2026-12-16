@@ -29,6 +29,7 @@ The index is a local build artifact (`orchestration/.knowledge_search_index.db`,
 gitignored via the existing `*.db` rule) -- never committed, rebuilt
 per-lane on demand.
 """
+import hashlib
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -61,20 +62,21 @@ def _connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
 
 
 def _source_signature(directory: Optional[Path] = None) -> str:
-    """Cheap staleness fingerprint: newest mtime + file count.
+    """Fingerprint every indexed path and its content.
 
-    Good enough to catch adds/edits without re-reading every file's
-    content on every search call -- that's the whole point of having
-    an index instead of `durable_knowledge.discover()`'s linear scan.
+    Newest-mtime plus count ignores edits to files that are not newest, and
+    app-managed copies can preserve timestamps. Hash raw bytes before parsing
+    to preserve correctness without rebuilding or parsing unchanged entries.
     """
     base = dk._resolve_dir(directory)
-    if not base.exists():
-        return "0:0"
-    paths = sorted(base.rglob("KNOW-*.md"))
-    if not paths:
-        return "0:0"
-    newest = max(p.stat().st_mtime for p in paths)
-    return f"{newest}:{len(paths)}"
+    paths = sorted(base.rglob("KNOW-*.md")) if base.exists() else []
+    digest = hashlib.sha256()
+    for path in paths:
+        relative_path = path.relative_to(base).as_posix().encode("utf-8", "surrogatepass")
+        digest.update(len(relative_path).to_bytes(8, "big"))
+        digest.update(relative_path)
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return f"sha256:{digest.hexdigest()}"
 
 
 def build_index(directory: Optional[Path] = None, db_path: Optional[Path] = None,
